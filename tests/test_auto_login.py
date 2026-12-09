@@ -33,6 +33,10 @@ def test_config_booleans_are_strict() -> None:
         app.SrunClient({"username": "u", "password": "p", "double_stack": "false"})
 
 
+def test_double_stack_defaults_to_enabled() -> None:
+    client = app.SrunClient({"username": "u", "password": "p"})
+    assert client.double_stack == "1"
+
 def test_explicit_offline_error_wins_over_stale_fields() -> None:
     info = {"error": "not_online_error", "user_name": "u", "sum_bytes": 123}
     assert app.is_online(info) is False

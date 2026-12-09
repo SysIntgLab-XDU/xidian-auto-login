@@ -40,6 +40,7 @@ DEFAULT_TYPE = "1"
 DEFAULT_ENC = "srun_bx1"
 DEFAULT_INFO_PREFIX = "SRBX1"
 DEFAULT_HTTPS = True
+DEFAULT_DOUBLE_STACK = True
 
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -204,7 +205,7 @@ class SrunClient:
         self.https = _config_bool(cfg.get("https", DEFAULT_HTTPS), "https")
         self.os_name = cfg.get("os", "Windows 10")
         self.name = cfg.get("name", "windows")
-        self.double_stack = "1" if _config_bool(cfg.get("double_stack", False), "double_stack") else "0"
+        self.double_stack = "1" if _config_bool(cfg.get("double_stack", DEFAULT_DOUBLE_STACK), "double_stack") else "0"
         self.timeout = float(cfg.get("timeout", 8))
         self.verify_ssl = _config_bool(cfg.get("verify_ssl", True), "verify_ssl")
 

@@ -1,18 +1,21 @@
-# 西电校园网每月断网自动重连
+# 西电校园网自动登录与 IPv6 保持
 
-学校每月 1 号凌晨会踢下线，浏览器弹出的深澜（srun）认证页需要手动点连接。本工具用 HTTP 调用同一套认证 API，配合 Windows 计划任务自动完成。
+学校每月 1 号凌晨会踢下线，浏览器弹出的深澜（srun）认证页需要手动连接。本工具调用同一套认证 API，配合 Windows 计划任务自动完成登录、在线检测和 IPv6 恢复。
 
 ## 快速开始
 
-1. 复制配置并填写学号、校园网密码：
+以下命令均在“管理员 PowerShell”中运行。项目目录安装后会限制为仅 `Administrators` 和 `SYSTEM` 可访问。
+
+### 1. 写入账号
 
 ```powershell
-cd xidian-auto-login
-copy config.example.json config.json
-notepad config.json
+cd C:\xidian-auto-login
+powershell -ExecutionPolicy Bypass -File .\set_account.ps1
 ```
 
-`user_type` 说明（账号里 `@` 后面的运营商）：
+脚本会隐藏输入密码，更新 `config.json`，并收紧目录权限。任一本地管理员均可执行该脚本更换账号，不需要重建计划任务。
+
+`user_type` 说明（账号中 `@` 后面的运营商）：
 
 | 场景 | user_type |
 |------|-----------|
@@ -21,118 +24,155 @@ notepad config.json
 | 联通 | `unicom` |
 | 电信 | `ctcc` 或 `telecom`（以门户下拉框为准） |
 
-若门户登录框里账号显示为 `2023xxxx@cmcc`，则 `username` 填 `2023xxxx`，`user_type` 填 `cmcc`。
+若门户登录框显示 `2023xxxx@cmcc`，则 `username` 填 `2023xxxx`，`user_type` 填 `cmcc`。
 
-2. 手动试一次（必须先通一次再挂计划任务）：
-
-```powershell
-python auto_login.py --once -v
-```
-
-看到 `登录成功` 或 `已在线` 即可。也可用 `python auto_login.py --status` 只查状态。
-
-3. 用**管理员 PowerShell**注册计划任务（会同时收紧目录权限）：
+### 2. 安装计划任务
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -WithFixTask
 ```
 
-卸载计划任务：
+默认创建：
+
+- `XidianNetworkAutoLogin`：每月 1 号 01:00 登录；
+- `XidianNetworkMonitor`：每 4 分钟检查在线状态和 IPv6；
+- `XidianFixIPv6`：按需触发的管理员 IPv6 修复任务。
+
+卸载：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall
+```
+
+### 3. 手动验证
+
+安装后普通用户无权读取配置，手动命令同样需要在管理员 PowerShell 中运行：
+
+```powershell
+python .\auto_login.py --once -v
+python .\auto_login.py --probe
 ```
 
 ## 运行模式
 
 | 命令 | 作用 |
 |------|------|
-| `python auto_login.py --once` | 登录一次（默认重试 30 次、间隔 30 秒），给计划任务用 |
-| `python auto_login.py --watch` | 常驻检查，掉线就重连 |
-| `python auto_login.py --status` | 只查是否在线 |
-| `python auto_login.py --logout` | 注销 |
-| `python auto_login.py --once -v` | 调试日志（写入 `login.log`） |
-
-`--once` 默认会在约 15 分钟内反复尝试，用来覆盖“1 点左右才断”的抖动。
+| `python auto_login.py --once` | 登录一次并检查 IPv6，适合计划任务 |
+| `python auto_login.py --watch` | 常驻检查，掉线后重连 |
+| `python auto_login.py --status` | 查询在线状态 |
+| `python auto_login.py --probe` | 输出活动网卡、源地址和 IPv6 探测结果 |
+| `python auto_login.py --logout` | 注销当前会话 |
+| `python auto_login.py --fix-ipv6` | 仅执行 IPv6 修复 |
 
 ## 配置项
 
-见 `config.example.json`。西电默认已经填好：
+参考 `config.example.json`。西电默认参数已填好：
 
 - 门户：`https://w.xidian.edu.cn`
-- `ac_id`: `8`（与你给的成功页 URL 一致）
-- `enc`: `srun_bx1`
+- `ac_id`：`8`
+- `enc`：`srun_bx1`
+- `double_stack`：`true`，默认按双栈登录
 
-一般只需改 `username` / `password` / `user_type`。
+通常只需修改 `username`、`password` 和 `user_type`。
 
 IPv6 相关项：
 
 | 配置 | 默认 | 作用 |
 |------|------|------|
-| `ipv6_check` | `true` | 是否把 IPv6 可用性计入整体成功；失败会让任务返回非零 |
-| `ipv6_keepalive` | `60` | Windows 非破坏性 `renew6` 保活间隔（秒），`0` 关闭 |
-| `ipv6_wait` | `8` | 网卡重启后等待秒数 |
+| `ipv6_check` | `true` | 将 IPv6 可用性计入整体成功；失败时任务返回非零 |
+| `ipv6_keepalive` | `0` | `renew6` 保活间隔（秒）；`0` 表示关闭 |
+| `ipv6_wait` | `8` | 网卡重启后的等待秒数 |
 
-本机实测 IPv6 会在 `renew6` 后约 3～6 分钟再次失效，因此默认每 60 秒做一次续租保活，监控任务默认每 1 分钟运行一次。这个操作只续租，不释放地址、不注销账号、不重启网卡。
+`ipv6_keepalive` 仅作为临时诊断手段。正常情况下应保持 `0`，优先修复网关邻居状态。
 
-## 其他管理员更换账号
+## IPv6 间歇失效与修复
 
-不要直接复制 `config.json` 到别的机器，也不要把密码放到命令行参数里。任一本地管理员在**管理员 PowerShell**中运行：
+### 典型现象
 
-```powershell
-cd C:\xidian-auto-login
-powershell -ExecutionPolicy Bypass -File .\set_account.ps1
-```
+- IPv6 地址仍然有效，默认路由也存在；
+- 网关链路本地地址可以 ping 通；
+- 公网 IPv6 TCP/UDP 全部超时；
+- 执行 `ipconfig /renew6` 后短暂恢复，数分钟后再次失效。
 
-脚本会：
+该现象通常不是地址过期或认证失效，而是 Windows 对 IPv6 网关的邻居缓存老化。`renew6` 会暂时重新触发邻居/路由状态，因此看起来像“续租修复”，但无法长期维持。
 
-1. 交互式询问账号、运营商后缀和密码，密码输入时隐藏；
-2. 原子更新 `config.json`，保留其余配置；
-3. 把目录权限收紧为 `Administrators` 和 `SYSTEM`，普通用户不可读密码、不可修改任务代码；
-4. 不需要重建计划任务，下一轮监控自动使用新账号。
+### 固定网关邻居
 
-也可以只更新账号，运营商后缀会提示保留或清空。只修权限、不换账号时运行：
+在管理员 PowerShell 中查询当前 IPv6 默认网关：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\install.ps1 -PermissionsOnly
+$route = Get-NetRoute -AddressFamily IPv6 -DestinationPrefix '::/0' |
+  Where-Object { $_.NextHop -ne '::' } |
+  Sort-Object { $_.RouteMetric + $_.InterfaceMetric } |
+  Select-Object -First 1
+$adapter = Get-NetAdapter -InterfaceIndex $route.InterfaceIndex
+$neighbor = Get-NetNeighbor -InterfaceIndex $route.InterfaceIndex -IPAddress $route.NextHop
+$route.NextHop
+$neighbor.LinkLayerAddress
 ```
+
+确认网关 MAC 后写入持久邻居：
+
+```powershell
+netsh interface ipv6 add neighbors "$($adapter.Name)" `
+  "$($route.NextHop)" "$($neighbor.LinkLayerAddress)" store=persistent
+```
+
+写入后网关邻居状态应显示为 `Permanent`。删除静态邻居：
+
+```powershell
+netsh interface ipv6 delete neighbors "$($adapter.Name)" "$($route.NextHop)"
+```
+
+注意：静态邻居绑定当前网关 MAC。校园网关更换设备或主备切换后，需要删除旧记录并重新绑定。该修复只适用于网关 MAC 稳定的网络。
 
 ## 工作原理
 
-与浏览器登录相同，只是不点页面：
+与浏览器登录流程一致：
 
-1. `GET /cgi-bin/rad_user_info` 判断是否在线、拿客户端 IP  
-2. `GET /cgi-bin/get_challenge` 取 token  
-3. 按门户 JS 规则做 `XEncode` + 自定义 Base64、HMAC-MD5、SHA1  
-4. `GET /cgi-bin/srun_portal?action=login` 提交认证  
+1. `GET /cgi-bin/rad_user_info` 判断在线状态并获取客户端 IP；
+2. `GET /cgi-bin/get_challenge` 获取 token；
+3. 按门户 JavaScript 规则执行 `XEncode`、自定义 Base64、HMAC-MD5 和 SHA1；
+4. `GET /cgi-bin/srun_portal?action=login` 提交认证。
 
-不需要 Selenium / 浏览器，标准库即可运行。
+仅依赖 Python 标准库，不需要 Selenium 或浏览器。
+
+## 安全设计
+
+- `config.json` 保存账号密码，不进入 Git；
+- 安装和换账号脚本将目录 ACL 限制为 `Administrators` 与 `SYSTEM`；
+- 计划任务直接调用绝对路径的 `pythonw.exe`，不执行普通用户可修改的异步 VBS；
+- 使用进程互斥避免多个任务并发登录或修复；
+- 认证请求默认直连，不继承系统代理；
+- 调试日志对 token、用户名和密码字段脱敏；
+- 日志按 5 MB 轮转，保留 3 个历史文件；
+- IPv6 修复不再执行 `release6`，单次探测失败不会触发注销或网卡重启；
+- IPv6 修复失败时任务返回非零，不再假报成功。
 
 ## 常见问题
 
-**提示登录失败 / ecode**  
-先 `python auto_login.py --once -v` 看 `login.log`。常见原因是密码错误、`user_type` 不对，或 `ac_id` 不是 `8`。可在浏览器打开认证页，F12 → Network，点一次“连接”，查看 `srun_portal` 请求参数对照。
+**提示登录失败或返回 ecode**
 
-**计划任务没跑**  
-任务计划程序里查看 `XidianNetworkAutoLogin` 上次运行结果；确认 `config.json` 与脚本在同一目录。手动测试：`schtasks /Run /TN "XidianNetworkAutoLogin"`。
+使用管理员 PowerShell 运行 `python auto_login.py --once -v`，查看 `login.log`。常见原因是密码错误、`user_type` 不正确或 `ac_id` 不是 `8`。可在浏览器认证页按 F12，查看 `srun_portal` 请求参数并对照。
 
-**证书报错**  
-优先安装学校门户证书链，或确认系统时间正确。不要长期设置 `"verify_ssl": false`，否则可能遭到中间人攻击并泄露认证信息。
+**计划任务未运行**
 
-**IPv6 修复后很快又断**  
-先看 `login.log` 中是否出现 `IPv6 保活续租`。可用 `python auto_login.py --probe` 查看活动网卡、源地址、HTTPS/DNS 各探测结果。若只有 `renew6` 后短暂恢复，通常是校园侧 DHCPv6/RA 会话寿命或上游问题；`ipv6_keepalive` 是维持可用的工作绕过，不能修复上游设备。脚本不会再执行 `release6`，也不会因为一次探测失败就重登或重启网卡。
+在任务计划程序中查看 `XidianNetworkAutoLogin` 的上次运行结果，并确认 `config.json` 与脚本位于同一目录。手动触发：
 
-**想在断网前后更稳**  
-可把触发时间改成 `00:58`：  
-`powershell -ExecutionPolicy Bypass -File .\install.ps1 -At 00:58 -WithFixTask`  
-或改用 `--watch` 开机自启常驻。
+```powershell
+schtasks /Run /TN "XidianNetworkAutoLogin"
+```
 
-## 安全
+**证书报错**
 
-`config.json` 含密码，勿提交到 git / 网盘。安装或换账号脚本会把项目目录 ACL 限制为：
+优先安装学校门户证书链并确认系统时间正确。不建议长期设置 `"verify_ssl": false`，该设置会增加认证信息泄露风险。
 
-- `Administrators`：完全控制，可维护脚本和换账号；
-- `SYSTEM`：完全控制，供计划任务运行和写日志；
-- 其他本地用户：无访问权限。
+**IPv6 再次失效**
 
-日志 `login.log` 可能包含账号、IP 和诊断信息，同样只应允许管理员读取。调试日志会对 token、用户名和密码字段做脱敏。
+先运行 `python auto_login.py --probe`，确认活动网卡、源地址和 HTTPS 探测结果。若地址和路由存在但公网探测失败，重新检查网关邻居是否为 `Permanent`，以及网关 MAC 是否发生变化。
+
+**调整登录时间**
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -At 00:58 -WithFixTask
+```
