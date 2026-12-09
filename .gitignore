@@ -1,0 +1,11 @@
+config.json
+login.log
+__pycache__/
+*.pyc
+.instance.lock
+.last_heavy_fix
+.last_ipv6_repair
+.last_ipv6_keepalive
+run_hidden.err.txt
+config.json.tmp
+.pytest_cache/
