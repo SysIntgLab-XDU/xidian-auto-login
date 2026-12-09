@@ -149,6 +149,38 @@ netsh interface ipv6 delete neighbors "$($adapter.Name)" "$($route.NextHop)"
 - IPv6 修复不再执行 `release6`，单次探测失败不会触发注销或网卡重启；
 - IPv6 修复失败时任务返回非零，不再假报成功。
 
+### 公共计算机与多人共用
+
+在机房、实验室或多人共用的服务器上部署时，`config.json` 中的校园网账号是整机共享的，必须确保普通用户不能读取或修改它。
+
+1. 不要把项目放在 `C:\Users\Public`、共享盘、FAT/exFAT 移动盘或其他所有用户可写的目录。建议固定放在 `C:\xidian-auto-login`。
+2. 安装和换账号都必须由管理员执行：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -WithFixTask
+powershell -ExecutionPolicy Bypass -File .\set_account.ps1
+```
+
+3. 安装脚本会关闭权限继承，只授予 `Administrators` 和 `SYSTEM` 完全控制。可用下面的命令复核：
+
+```powershell
+icacls C:\xidian-auto-login
+```
+
+输出中不应出现 `Users`、`Authenticated Users` 或 `Everyone` 对配置和脚本的可读写权限。
+
+4. 从其他目录复制项目后，NTFS 权限不会随文件复制保留，必须重新执行：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -PermissionsOnly
+```
+
+5. 不要允许普通用户直接编辑 `config.json`。换账号应使用 `set_account.ps1`，密码不会出现在命令行参数或历史记录中。
+
+6. 同一台机器上的所有 Windows 用户共用同一份配置和同一个校园网账号；任一用户执行注销，会影响所有使用者。需要多人使用不同账号时，应分别部署到不同机器，当前实现不支持按 Windows 用户隔离配置。
+
+7. 公共计算机上的其他本地管理员仍可修改配置并读取密码。因此只应在受信任的管理员环境中使用；若无法信任所有管理员，建议使用专用校园网账号、定期更换密码，并启用 BitLocker 保护离线磁盘。
+
 ## 常见问题
 
 **提示登录失败或返回 ecode**
