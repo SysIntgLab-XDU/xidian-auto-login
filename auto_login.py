@@ -40,7 +40,6 @@ DEFAULT_TYPE = "1"
 DEFAULT_ENC = "srun_bx1"
 DEFAULT_INFO_PREFIX = "SRBX1"
 DEFAULT_HTTPS = True
-DEFAULT_DOUBLE_STACK = True
 
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -205,7 +204,7 @@ class SrunClient:
         self.https = _config_bool(cfg.get("https", DEFAULT_HTTPS), "https")
         self.os_name = cfg.get("os", "Windows 10")
         self.name = cfg.get("name", "windows")
-        self.double_stack = "1" if _config_bool(cfg.get("double_stack", DEFAULT_DOUBLE_STACK), "double_stack") else "0"
+        self.double_stack = "1" if _config_bool(cfg.get("double_stack", False), "double_stack") else "0"
         self.timeout = float(cfg.get("timeout", 8))
         self.verify_ssl = _config_bool(cfg.get("verify_ssl", True), "verify_ssl")
 
@@ -409,8 +408,16 @@ def _powershell(script: str, timeout: float = 15.0) -> tuple[int, str]:
 
 def detect_iface() -> str:
     if sys.platform == "win32":
-        # 按活动默认路由选择接口，不能用“Ethernet”等全文子串猜测。
+        # 优先「以太网 / Ethernet」物理网卡，排除 Tailscale/Mihomo 等虚拟适配器
         ps = r"""
+$physical = Get-NetAdapter -ErrorAction SilentlyContinue |
+  Where-Object {
+    $_.Status -eq 'Up' -and
+    ($_.Name -like '*以太网*' -or $_.Name -like '*Ethernet*' -or $_.Name -like '*本地连接*') -and
+    ($_.Name -notmatch 'Tailscale|Mihomo|Virtual|VPN|TAP|Wintun')
+  } | Select-Object -First 1
+if ($physical) { Write-Output $physical.Name; exit 0 }
+# 回退：活动默认路由所在网卡
 $route = Get-NetRoute -AddressFamily IPv6 -DestinationPrefix '::/0' -ErrorAction SilentlyContinue |
   Where-Object { $_.NextHop -ne '::' } |
   Sort-Object @{ Expression = { $_.RouteMetric + $_.InterfaceMetric } } |
@@ -422,7 +429,7 @@ if (-not $route) {
 }
 if ($route) {
   $adapter = Get-NetAdapter -InterfaceIndex $route.InterfaceIndex -ErrorAction SilentlyContinue
-  if ($adapter -and $adapter.Status -eq 'Up') { $adapter.Name }
+  if ($adapter -and $adapter.Status -eq 'Up') { Write-Output $adapter.Name }
 }
 """
         code, out = _powershell(ps)

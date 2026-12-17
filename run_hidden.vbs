@@ -75,7 +75,7 @@ If py = "" Then
 End If
 
 On Error Resume Next
-exitCode = sh.Run """" & py & """ """ & script & """ " & args, 0, True
+exitCode = sh.Run("""" & py & """ """ & script & """ " & args, 0, True)
 If Err.Number <> 0 Then
   Note "run failed: " & Err.Description & " cmd=" & py & " " & script
   WScript.Quit 3

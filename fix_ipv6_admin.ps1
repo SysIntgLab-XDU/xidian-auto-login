@@ -8,7 +8,17 @@ $ErrorActionPreference = "Stop"
 $ConfirmPreference = "None"
 $ProgressPreference = "SilentlyContinue"
 
-function Get-ActiveAdapter {
+function Get-PhysicalAdapter {
+    # Prefer physical NIC named 以太网 / Ethernet (not Tailscale/Mihomo/virtual)
+    $physical = Get-NetAdapter -ErrorAction SilentlyContinue |
+        Where-Object {
+            $_.Status -eq "Up" -and
+            ($_.Name -like "*以太网*" -or $_.Name -like "*Ethernet*" -or $_.Name -like "*本地连接*") -and
+            ($_.Name -notmatch "Tailscale|Mihomo|Virtual|VPN|TAP|Wintun")
+        } | Select-Object -First 1
+    if ($physical) { return $physical }
+
+    # Fallback: adapter with active default route
     $route = Get-NetRoute -AddressFamily IPv6 -DestinationPrefix "::/0" -ErrorAction SilentlyContinue |
         Where-Object { $_.NextHop -ne "::" } |
         Sort-Object @{ Expression = { $_.RouteMetric + $_.InterfaceMetric } } |
@@ -29,7 +39,7 @@ function Get-ActiveAdapter {
 if ($InterfaceAlias) {
     $adapter = Get-NetAdapter -Name $InterfaceAlias -ErrorAction Stop
 } else {
-    $adapter = Get-ActiveAdapter
+    $adapter = Get-PhysicalAdapter
 }
 if ($adapter.Status -ne "Up") { throw "Adapter is not Up: $($adapter.Name)" }
 $if = $adapter.Name
