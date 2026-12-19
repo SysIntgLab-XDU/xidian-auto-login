@@ -223,3 +223,41 @@ def test_fix_ipv6_cli_passes_client_for_relogin(
     monkeypatch.setattr(app, "refresh_ipv6", fake_refresh)
     assert app.main(["--fix-ipv6", "--no-log-file"]) == 0
     assert called == {"ifname": "Ethernet", "client": fake_client}
+
+
+def test_diagnose_requires_default_source_selection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(app, "detect_iface", lambda: "Ethernet")
+    monkeypatch.setattr(app, "_campus_ipv6_addr", lambda iface=None: "2001:250:1006:aaaa::1")
+    calls: list[str | None] = []
+
+    def fake_probe(src, host, port, timeout, label):
+        calls.append(src)
+        if src is None:
+            return False, f"{label} {host} -> timeout"
+        return True, f"{label} {host} -> ok local={src}"
+
+    monkeypatch.setattr(app, "_ipv6_tcp_probe", fake_probe)
+    ok, detail = app.ipv6_diagnose(timeout=3.0, iface="Ethernet")
+    assert ok is False
+    assert calls[0] is None
+    assert "default_source_selection_failed_but_bound_source_ok" in detail
+
+
+def test_diagnose_accepts_working_default_source(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(app, "detect_iface", lambda: "Ethernet")
+    monkeypatch.setattr(app, "_campus_ipv6_addr", lambda iface=None: "2001:250:1006:aaaa::1")
+    calls: list[str | None] = []
+
+    def fake_probe(src, host, port, timeout, label):
+        calls.append(src)
+        return True, f"{label} {host} -> ok local=2001:250:1006:aaaa::1"
+
+    monkeypatch.setattr(app, "_ipv6_tcp_probe", fake_probe)
+    ok, detail = app.ipv6_diagnose(timeout=3.0, iface="Ethernet")
+    assert ok is True
+    assert calls == [None]
+    assert "default_source_selection_failed" not in detail

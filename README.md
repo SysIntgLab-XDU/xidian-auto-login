@@ -130,6 +130,21 @@ netsh interface ipv6 delete neighbors "$($adapter.Name)" "$($route.NextHop)"
 
 注意：静态邻居绑定当前网关 MAC。校园网关更换设备或主备切换后，需要重新运行 `fix_ipv6_admin.ps1` 绑定新网关。单靠持久存储也可能在重启后被清空，开机任务会自动重绑。
 
+### 临时 IPv6 源地址
+
+若网卡同时存在稳定全局地址和 `SuffixOrigin` 为 `Random` 的临时地址，校园网可能丢弃临时源地址发出的流量：显式绑定稳定地址可以连通，而 `curl` 和浏览器按系统默认选源会超时。修复脚本会：
+
+- 持久关闭 Windows 临时 IPv6 地址（`netsh interface ipv6 set privacy state=disabled store=persistent`）；
+- 对现有 `Random` 地址设置 `SkipAsSource` 并移除；
+- 连通性探测使用系统默认选源路径，只有默认路径通过才算健康。
+
+可用以下命令检查是否还残留临时源地址：
+
+```powershell
+Get-NetIPAddress -InterfaceAlias "以太网" -AddressFamily IPv6 |
+  Select-Object IPAddress, SuffixOrigin, SkipAsSource
+```
+
 ## 工作原理
 
 与浏览器登录流程一致：
@@ -152,6 +167,8 @@ netsh interface ipv6 delete neighbors "$($adapter.Name)" "$($route.NextHop)"
 - 日志按 5 MB 轮转，保留 3 个历史文件；
 - IPv6 修复不再执行 `release6`，单次探测失败不会触发注销或网卡重启；
 - IPv6 修复先重绑当前默认网关的静态邻居，避免 `renew6` 的短暂恢复掩盖根因；
+- IPv6 修复关闭并清理可能被校园网丢弃的 Windows 临时源地址；
+- IPv6 健康探测必须通过系统默认选源路径，绑定单一地址成功不能单独判为健康；
 - 网关绑定任务开机后自动运行，不依赖重启后可能变化的接口索引；
 - IPv6 修复失败时任务返回非零，不再假报成功。
 

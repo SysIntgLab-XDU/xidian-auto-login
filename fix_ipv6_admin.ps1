@@ -66,6 +66,50 @@ function Get-GatewayMac {
     throw "Unable to resolve gateway MAC for $NextHop on interface $InterfaceIndex"
 }
 
+function Disable-TemporaryIPv6Source {
+    param($Adapter)
+    $idx = $Adapter.InterfaceIndex
+    $random = @(Get-NetIPAddress -InterfaceIndex $idx -AddressFamily IPv6 -ErrorAction SilentlyContinue |
+        Where-Object {
+            $_.IPAddress -notlike "fe80::*" -and
+            $_.SuffixOrigin -eq "Random"
+        })
+
+    # Campus network drops traffic sourced from Windows temporary (Random)
+    # addresses while the stable address works. Persist the disable so a
+    # reboot does not generate another unusable temporary source address.
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = "SilentlyContinue"
+    try {
+        & netsh.exe interface ipv6 set privacy state=disabled store=persistent 2>$null | Out-Null
+        $privacyCode = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $prevEap
+    }
+    if ($privacyCode -ne 0) {
+        Write-Warning "Could not disable temporary IPv6 addresses (exit=$privacyCode)."
+    }
+
+    foreach ($addr in $random) {
+        # SkipAsSource takes effect immediately even if removal is refused.
+        try {
+            Set-NetIPAddress -IPAddress $addr.IPAddress -InterfaceIndex $idx -SkipAsSource $true -ErrorAction Stop | Out-Null
+        } catch {
+            Write-Warning ("Could not mark temporary address skip-source: " + $addr.IPAddress + " -> " + $_.Exception.Message)
+        }
+        try {
+            Remove-NetIPAddress -IPAddress $addr.IPAddress -InterfaceIndex $idx -Confirm:$false -ErrorAction Stop | Out-Null
+            Write-Host ("Removed temporary IPv6 address: " + $addr.IPAddress)
+        } catch {
+            Write-Warning ("Could not remove temporary address: " + $addr.IPAddress + " -> " + $_.Exception.Message)
+        }
+    }
+    if ($random.Count -eq 0) {
+        Write-Host "No temporary IPv6 source addresses present."
+    }
+    return $random.Count
+}
+
 function Set-GatewayNeighbor {
     param($Adapter, $Route)
     $if = $Adapter.Name
@@ -129,6 +173,9 @@ Write-Host "Using active adapter: $if (index=$($adapter.InterfaceIndex))"
 
 $route = Get-IPv6DefaultRoute -InterfaceIndex $adapter.InterfaceIndex
 if (-not $route) { throw "No IPv6 default route on $if; cannot identify the gateway neighbor." }
+
+Write-Host "== clean broken IPv6 source addresses =="
+[void](Disable-TemporaryIPv6Source -Adapter $adapter)
 
 Write-Host "== pin IPv6 gateway neighbor =="
 $mac = Set-GatewayNeighbor -Adapter $adapter -Route $route

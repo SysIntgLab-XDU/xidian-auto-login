@@ -586,46 +586,34 @@ def _ipv6_tcp_probe(
 
 
 def ipv6_diagnose(timeout: float = 3.0, iface: str | None = None) -> tuple[bool, str]:
-    """优先用真实 HTTPS 目标验证；DNS/53 被校园策略阻断时不再误判整体故障。"""
+    """验证系统默认选源路径；仅在默认路径失效时补测绑定稳定源用于诊断。
+
+    Windows 临时（Random）IPv6 地址可能被校园网丢弃，导致 curl/浏览器超时，
+    而显式绑定稳定地址的探测仍成功。默认路径必须通过，避免误判健康。
+    """
     src = _campus_ipv6_addr(iface)
     if not src:
         return False, f"no_preferred_global_ipv6 dev={iface or detect_iface() or 'unknown'}"
     notes: list[str] = []
+    probe_timeout = min(timeout, 1.5)
     for host, port in IPV6_WEB_PROBES:
-        ok, note = _ipv6_tcp_probe(src, host, port, timeout, "https_tcp")
+        ok, note = _ipv6_tcp_probe(None, host, port, probe_timeout, "https_tcp_default")
         notes.append(note)
         if ok:
             return True, " | ".join(notes)
-    for host, _ in IPV6_PROBES:
-        ok, note = _udp_dns_probe(src, timeout=min(timeout, 2.0), host=host)
+    # 默认源失败：额外测一次绑定稳定源，明确区分“完全没有 IPv6”与“选错源地址”。
+    for host, port in IPV6_WEB_PROBES:
+        ok, note = _ipv6_tcp_probe(src, host, port, probe_timeout, "https_tcp_bound")
         notes.append(note)
         if ok:
-            return True, " | ".join(notes)
-    # 绑定源地址失败时，允许系统重新选源，但仍要求全局 IPv6。
+            notes.append("default_source_selection_failed_but_bound_source_ok")
+            return False, " | ".join(notes)
     for host, _ in IPV6_PROBES:
-        ok, note = _udp_dns_probe(None, timeout=min(timeout, 2.0), host=host)
+        ok, note = _udp_dns_probe(None, timeout=probe_timeout, host=host)
         notes.append("unbound " + note)
         if ok:
-            return True, " | ".join(notes)
-    for host, port in IPV6_PROBE_TCP:
-        for bind_src in ((src, None) if src else (None,)):
-            try:
-                s = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
-                s.settimeout(timeout)
-                try:
-                    if bind_src:
-                        s.bind((bind_src, 0))
-                    s.connect((host, port, 0, 0))
-                    local = s.getsockname()[0].lower()
-                    local_addr = ipaddress.IPv6Address(local.split("%", 1)[0])
-                    if not local_addr.is_global or local_addr.is_private:
-                        continue
-                    notes.append(f"tcp {host} local={local} ok")
-                    return True, " | ".join(notes)
-                finally:
-                    s.close()
-            except OSError as exc:
-                notes.append(f"tcp {host} bind={bool(bind_src)} err={exc}")
+            notes.append("default_udp_ok_but_tcp_https_failed")
+            return False, " | ".join(notes)
     return False, " | ".join(notes)
 
 
