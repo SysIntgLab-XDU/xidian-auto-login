@@ -10,7 +10,7 @@
 # Tasks (all run as SYSTEM with pythonw.exe, so nothing flashes on screen):
 #   XidianNetworkAutoLogin - monthly, day 1 at 01:00 (monthly kick)
 #   XidianNetworkMonitor   - every N minutes (default 4), check + repair IPv6
-#   XidianFixIPv6          - on demand, elevated IPv6 repair
+#   XidianFixIPv6          - 30s after boot + on demand; pin IPv6 gateway / repair
 #
 # Security model:
 #   The tasks run as SYSTEM, so anything a standard user can write here becomes
@@ -271,9 +271,11 @@ if ($WithFixTask) {
     if (Test-Path -LiteralPath $fix) {
         $ps = Join-Path $env:WINDIR "System32\WindowsPowerShell\v1.0\powershell.exe"
         $fixTr = '"{0}" -NoProfile -ExecutionPolicy Bypass -File "{1}"' -f $ps, $fix
-        schtasks /Create /F /TN $TaskFix /TR $fixTr /SC ONCE /ST 23:59 /RU SYSTEM | Out-Null
+        schtasks /Create /F /TN $TaskFix /TR $fixTr /SC ONSTART /DELAY 0000:30 /RU SYSTEM /RL HIGHEST | Out-Null
+
         if ($LASTEXITCODE -eq 0) {
-            Write-Host ("FixTask  : " + $TaskFix + " (SYSTEM, run on demand)")
+            Set-TaskSettings -Name $TaskFix
+            Write-Host ("FixTask  : " + $TaskFix + " (SYSTEM, 30s after boot + on demand)")
         } else {
             Write-Warning "fix task creation failed"
         }

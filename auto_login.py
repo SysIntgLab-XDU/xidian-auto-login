@@ -204,7 +204,7 @@ class SrunClient:
         self.https = _config_bool(cfg.get("https", DEFAULT_HTTPS), "https")
         self.os_name = cfg.get("os", "Windows 10")
         self.name = cfg.get("name", "windows")
-        self.double_stack = "1" if _config_bool(cfg.get("double_stack", False), "double_stack") else "0"
+        self.double_stack = "1" if _config_bool(cfg.get("double_stack", True), "double_stack") else "0"
         self.timeout = float(cfg.get("timeout", 8))
         self.verify_ssl = _config_bool(cfg.get("verify_ssl", True), "verify_ssl")
 
@@ -749,6 +749,33 @@ def _heavy_fix_touch() -> None:
         pass
 
 
+def _win_pin_gateway(iface: str) -> tuple[bool, str]:
+    """Pin the current IPv6 default gateway in the active neighbor table.
+
+    Must run before renew6/relogin: those actions can restore connectivity
+    briefly and mask a stale/Probed gateway neighbor, only for it to fail again.
+    """
+    helper = Path(__file__).resolve().parent / "fix_ipv6_admin.ps1"
+    if not helper.exists():
+        return False, f"helper missing: {helper}"
+    code, out = _run_cmd(
+        [
+            "powershell",
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            str(helper),
+            "-InterfaceAlias",
+            iface,
+            "-PinOnly",
+        ],
+        timeout=25.0,
+    )
+    return code == 0, f"exit={code} {out[:300]}"
+
+
 def _win_run_fix_task(task_name: str = "XidianFixIPv6", wait_sec: float = 25.0) -> bool:
     """触发管理员计划任务静默修复（install.ps1 -WithFixTask / recreate_tasks 注册的）。"""
     if not _heavy_fix_allowed():
@@ -794,9 +821,12 @@ def _win_refresh_ipv6(
     iface: str,
     wait_sec: float,
 ) -> tuple[bool, str]:
-    """Windows IPv6 修复：续租 -> 双栈重登 -> 重启活动网卡。
+    """Windows IPv6 repair ladder.
 
-    不再执行 release6；SLAAC 地址不应被当作 DHCPv6 地址随意清空。
+    1. Pin the current IPv6 default gateway neighbor (fixes reboot / re-enumeration
+       when the interface index changes or the static neighbor is lost).
+    2. Let the SYSTEM task retry the pin if direct invocation needs elevation.
+    3. Only then: renew6 -> dual-stack relogin -> adapter restart.
     """
     notes: list[str] = []
     if not iface:
@@ -813,45 +843,69 @@ def _win_refresh_ipv6(
         notes.append(f"{stage}.probe={ok} {detail[:500]}")
         return ok
 
-    # 1) 非破坏性的 DHCPv6 续租；即使校园地址来自 SLAAC，也可能恢复 DNS 配置。
-    code, out = _ipcfg("/renew6")
-    notes.append(f"1.renew6 exit={code}")
-    if code != 0 and out:
-        notes.append(out[:160])
-    if _check("1"):
+    # 1) Pin the gateway neighbor before anything that can restore traffic briefly.
+    pin_ok, pin_msg = _win_pin_gateway(iface)
+    notes.append(f"1.gateway_pin={pin_ok} {pin_msg[:350]}")
+    if pin_ok and _check("1"):
         return True, "; ".join(notes)
 
-    # 2) 双栈重登，并通过 rad_user_info 确认 IPv4 会话确实恢复。
+    # 2) If direct invocation lacked permission/helper, let the SYSTEM task pin it.
+    if not pin_ok and _heavy_fix_allowed():
+        if _win_run_fix_task("XidianFixIPv6", wait_sec=max(wait_sec, 20.0)):
+            notes.append("2.fix_task=XidianFixIPv6")
+            if _check("2"):
+                return True, "; ".join(notes)
+        else:
+            notes.append("2.fix_task=unavailable")
+    elif not pin_ok:
+        notes.append("2.fix_task=cooldown")
+
+    # 3) Non-destructive DHCPv6 renew. A temporary recovery without a pinned
+    # gateway neighbor is not considered a fix.
+    code, out = _ipcfg("/renew6")
+    notes.append(f"3.renew6 exit={code}")
+    if code != 0 and out:
+        notes.append(out[:160])
+    if _check("3"):
+        if pin_ok:
+            return True, "; ".join(notes)
+        notes.append("3.renew6_up_but_gateway_not_pinned")
+        return False, "; ".join(notes)
+
+    # 4) Dual-stack relogin, verifying the session through rad_user_info.
     if client is not None:
         ok, msg = _relogin_dual_stack(client)
-        notes.append("2." + msg)
-        if ok and _check("2"):
-            return True, "; ".join(notes)
+        notes.append("4." + msg)
+        if ok and _check("4"):
+            if pin_ok:
+                return True, "; ".join(notes)
+            notes.append("4.relogin_up_but_gateway_not_pinned")
+            return False, "; ".join(notes)
 
-    # 3) 只有前两步无效才重启网卡，且受 30 分钟冷却限制。
+    # 5) Last resort: restart only the active adapter, with a 30-minute cooldown.
     if not _heavy_fix_allowed():
-        notes.append("3.restart=cooldown")
+        notes.append("5.restart=cooldown")
     else:
-        if _win_run_fix_task("XidianFixIPv6", wait_sec=max(wait_sec, 20.0)):
-            notes.append("3.fix_task=XidianFixIPv6")
-        else:
-            escaped = iface.replace("'", "''")
-            code, out = _run_cmd(
-                [
-                    "powershell",
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-Command",
-                    f"Restart-NetAdapter -Name '{escaped}' -Confirm:$false -ErrorAction Stop",
-                ],
-                timeout=30.0,
-            )
-            _heavy_fix_touch()
-            notes.append(f"3.restart-adapter exit={code}")
-            if code != 0 and out:
-                notes.append(out[:160])
-            time.sleep(wait_sec)
-        if ipv6_ok(iface=iface):
+        escaped = iface.replace("'", "''")
+        code, out = _run_cmd(
+            [
+                "powershell",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                f"Restart-NetAdapter -Name '{escaped}' -Confirm:$false -ErrorAction Stop",
+            ],
+            timeout=30.0,
+        )
+        _heavy_fix_touch()
+        notes.append(f"5.restart-adapter exit={code}")
+        if code != 0 and out:
+            notes.append(out[:160])
+        time.sleep(wait_sec)
+        # After a restart the interface index may change; pin the new gateway.
+        pin_again, pin_msg = _win_pin_gateway(iface)
+        notes.append(f"5.gateway_pin_after_restart={pin_again} {pin_msg[:250]}")
+        if pin_again and ipv6_ok(iface=iface):
             notes.append("ok=after_restart")
             return True, "; ".join(notes)
 

@@ -150,3 +150,54 @@ def test_keepalive_renew_runs_before_probe(monkeypatch: pytest.MonkeyPatch) -> N
     assert ok is True
     assert called == ["Ethernet"]
     assert "ipv6=ok" in message
+
+
+def test_gateway_pin_precedes_renew(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(app, "has_global_ipv6", lambda iface=None: True)
+    monkeypatch.setattr(app.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(app, "_win_pin_gateway", lambda iface: (True, "pinned"))
+    monkeypatch.setattr(app, "ipv6_diagnose", lambda **kwargs: (True, "up"))
+
+    def no_renew(argv, **kwargs):
+        raise AssertionError(f"renew/relogin must not run before a pinned probe: {argv}")
+
+    monkeypatch.setattr(app, "_run_cmd", no_renew)
+    ok, detail = app._win_refresh_ipv6(None, "Ethernet", 0)
+    assert ok is True
+    assert "1.gateway_pin=True" in detail
+    assert "1.probe=True" in detail
+
+
+def test_system_fix_task_retries_pin_before_renew(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(app, "has_global_ipv6", lambda iface=None: True)
+    monkeypatch.setattr(app.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(app, "_win_pin_gateway", lambda iface: (False, "access denied"))
+    monkeypatch.setattr(app, "_heavy_fix_allowed", lambda: True)
+    monkeypatch.setattr(app, "_win_run_fix_task", lambda *a, **k: True)
+    monkeypatch.setattr(app, "ipv6_diagnose", lambda **kwargs: (True, "up"))
+
+    def no_renew(argv, **kwargs):
+        raise AssertionError(f"renew must wait for SYSTEM pin task: {argv}")
+
+    monkeypatch.setattr(app, "_run_cmd", no_renew)
+    ok, detail = app._win_refresh_ipv6(None, "Ethernet", 0)
+    assert ok is True
+    assert "2.fix_task=XidianFixIPv6" in detail
+
+
+def test_temporary_renew_while_unpinned_is_not_success(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(app, "has_global_ipv6", lambda iface=None: True)
+    monkeypatch.setattr(app.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(app, "_win_pin_gateway", lambda iface: (False, "not admin"))
+    monkeypatch.setattr(app, "_heavy_fix_allowed", lambda: True)
+    monkeypatch.setattr(app, "_win_run_fix_task", lambda *a, **k: False)
+    monkeypatch.setattr(app, "_run_cmd", lambda argv, **kwargs: (0, ""))
+    monkeypatch.setattr(app, "ipv6_diagnose", lambda **kwargs: (True, "temporary up"))
+
+    ok, detail = app._win_refresh_ipv6(None, "Ethernet", 0)
+    assert ok is False
+    assert "renew6_up_but_gateway_not_pinned" in detail

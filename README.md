@@ -36,7 +36,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -WithFixTask
 
 - `XidianNetworkAutoLogin`：每月 1 号 01:00 登录；
 - `XidianNetworkMonitor`：每 4 分钟检查在线状态和 IPv6；
-- `XidianFixIPv6`：按需触发的管理员 IPv6 修复任务。
+- `XidianFixIPv6`：开机 30 秒后自动运行，也可按需触发；优先重新固定当前 IPv6 网关邻居。
 
 卸载：
 
@@ -98,6 +98,10 @@ IPv6 相关项：
 
 ### 固定网关邻居
 
+重启、驱动重装或网卡重新枚举后，Windows 的接口索引会变化（例如从 `8` 变成 `7`），此前手工固定的邻居可能不再生效；此时 `renew6` 只能短暂恢复。
+
+安装脚本会创建 `XidianFixIPv6` 任务，在开机 30 秒后重新读取**当前默认路由和网关 MAC** 并绑定静态邻居。监控修复也会先执行这一步，只有固定邻居后仍不可达，才继续执行 `renew6`、双栈重登或重启网卡。因此不需要手工维护接口索引。
+
 在管理员 PowerShell 中查询当前 IPv6 默认网关：
 
 ```powershell
@@ -124,7 +128,7 @@ netsh interface ipv6 add neighbors "$($adapter.Name)" `
 netsh interface ipv6 delete neighbors "$($adapter.Name)" "$($route.NextHop)"
 ```
 
-注意：静态邻居绑定当前网关 MAC。校园网关更换设备或主备切换后，需要删除旧记录并重新绑定。该修复只适用于网关 MAC 稳定的网络。
+注意：静态邻居绑定当前网关 MAC。校园网关更换设备或主备切换后，需要重新运行 `fix_ipv6_admin.ps1` 绑定新网关。单靠持久存储也可能在重启后被清空，开机任务会自动重绑。
 
 ## 工作原理
 
@@ -147,6 +151,8 @@ netsh interface ipv6 delete neighbors "$($adapter.Name)" "$($route.NextHop)"
 - 调试日志对 token、用户名和密码字段脱敏；
 - 日志按 5 MB 轮转，保留 3 个历史文件；
 - IPv6 修复不再执行 `release6`，单次探测失败不会触发注销或网卡重启；
+- IPv6 修复先重绑当前默认网关的静态邻居，避免 `renew6` 的短暂恢复掩盖根因；
+- 网关绑定任务开机后自动运行，不依赖重启后可能变化的接口索引；
 - IPv6 修复失败时任务返回非零，不再假报成功。
 
 ### 公共计算机与多人共用
