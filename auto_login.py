@@ -1241,7 +1241,12 @@ def main(argv: list[str] | None = None) -> int:
         ifname = iface or detect_iface()
         if not check_ipv6:
             check_ipv6 = True
-        ok6, detail = refresh_ipv6(ifname, use_sudo=ipv6_sudo, wait_sec=ipv6_wait)
+        ok6, detail = refresh_ipv6(
+            ifname,
+            use_sudo=ipv6_sudo,
+            wait_sec=ipv6_wait,
+            client=client,
+        )
         _LOG.info("IPv6 刷新完成 dev=%s ok=%s detail=%s", ifname, ok6, detail)
         return 0 if ok6 else 1
 

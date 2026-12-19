@@ -75,9 +75,16 @@ function Set-GatewayNeighbor {
 
     # Best-effort persistent store. A startup task also re-applies it because
     # Windows can drop persistent neighbor entries across reboot/re-enumeration.
-    & netsh.exe interface ipv6 delete neighbors "$if" "$nextHop" store=persistent 2>$null | Out-Null
-    & netsh.exe interface ipv6 add neighbors "$if" "$nextHop" "$mac" store=persistent | Out-Null
-    if ($LASTEXITCODE -ne 0) {
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = "SilentlyContinue"
+    try {
+        & netsh.exe interface ipv6 delete neighbors "$if" "$nextHop" store=persistent 2>$null | Out-Null
+        & netsh.exe interface ipv6 add neighbors "$if" "$nextHop" "$mac" store=persistent 2>$null | Out-Null
+        $persistCode = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $prevEap
+    }
+    if ($persistCode -ne 0) {
         Write-Warning "Could not write persistent neighbor store; startup task will re-pin it."
     }
 
@@ -96,9 +103,17 @@ function Set-GatewayNeighbor {
 function Test-IPv6Internet {
     $curl = Join-Path $env:SystemRoot "System32\curl.exe"
     if (-not (Test-Path -LiteralPath $curl)) { return $false }
-    foreach ($url in @("https://www.baidu.com", "https://www.qq.com")) {
-        & $curl -6 --noproxy "*" -sS -o NUL --connect-timeout 4 --max-time 7 $url 2>$null | Out-Null
-        if ($LASTEXITCODE -eq 0) { return $true }
+    # curl writes timeout details to stderr. Keep that non-terminating so a
+    # failed probe falls through to the renew/restart ladder below.
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = "SilentlyContinue"
+    try {
+        foreach ($url in @("https://www.baidu.com", "https://www.qq.com")) {
+            & $curl -6 --noproxy "*" -sS -o NUL --connect-timeout 4 --max-time 7 $url 2>$null | Out-Null
+            if ($LASTEXITCODE -eq 0) { return $true }
+        }
+    } finally {
+        $ErrorActionPreference = $prevEap
     }
     return $false
 }

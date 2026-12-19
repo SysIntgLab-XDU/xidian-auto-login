@@ -201,3 +201,25 @@ def test_temporary_renew_while_unpinned_is_not_success(
     ok, detail = app._win_refresh_ipv6(None, "Ethernet", 0)
     assert ok is False
     assert "renew6_up_but_gateway_not_pinned" in detail
+
+
+def test_fix_ipv6_cli_passes_client_for_relogin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_client = object()
+    called: dict[str, object] = {}
+    monkeypatch.setattr(app, "setup_logging", lambda *a, **k: None)
+    monkeypatch.setattr(
+        app, "load_config", lambda path: {"username": "u", "password": "p"}
+    )
+    monkeypatch.setattr(app, "SrunClient", lambda cfg: fake_client)
+    monkeypatch.setattr(app, "detect_iface", lambda: "Ethernet")
+
+    def fake_refresh(ifname, **kwargs):
+        called["ifname"] = ifname
+        called["client"] = kwargs.get("client")
+        return True, "ok"
+
+    monkeypatch.setattr(app, "refresh_ipv6", fake_refresh)
+    assert app.main(["--fix-ipv6", "--no-log-file"]) == 0
+    assert called == {"ifname": "Ethernet", "client": fake_client}
